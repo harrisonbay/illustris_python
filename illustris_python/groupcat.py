@@ -73,15 +73,6 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
             print('warning: zero groups, empty return (snap=' + str(snapNum) + ').')
             return result
 
-    # special case: single file? about x2 faster because of overhead of ndarray[:] = data, rather than ndarray = data.
-    if header['NumFiles'] == 1:
-        with h5py.File(gcPath(basePath, snapNum), 'r') as f:
-            for field in fields:
-                result[field] = f[gName][field][()]
-        if len(fields) == 1:
-            return result[fields[0]]
-        return result
-
     with h5py.File(gcPath(basePath, snapNum), 'r') as f:
         # find a chunk with objects of this type
         i = 1
@@ -93,6 +84,17 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
         # if fields not specified, load everything
         if not fields:
             fields = list(f[gName].keys())
+
+        # Special case: a single file can return datasets directly, avoiding
+        # both multiprocessing and a second global-sized allocation.
+        if header['NumFiles'] == 1:
+            for field in fields:
+                if field not in f[gName].keys():
+                    raise Exception("Group catalog does not have requested field [" + field + "]!")
+                result[field] = f[gName][field][()]
+            if len(fields) == 1:
+                return result[fields[0]]
+            return result
 
         for field in fields:
             # verify existence
@@ -155,6 +157,12 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
                 result[field][wOffset:wOffset+numLoc,...] = p_results[i][field]
 
             wOffset += numLoc
+
+    if wOffset != result['count']:
+        raise Exception(
+            "Read [" + str(wOffset) + "] objects, but was expecting ["
+            + str(result['count']) + "]"
+        )
 
     # only a single field? then return the array instead of a single item dict
     if len(fields) == 1:
