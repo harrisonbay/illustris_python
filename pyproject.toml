@@ -37,6 +37,7 @@ classifiers = [
 test = [
     "nose",
     "coverage",
+    "pytest",
 ]
 
 [project.urls]
