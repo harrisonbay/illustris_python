@@ -42,7 +42,7 @@ test = [
 
 [project.urls]
 "Homepage" = "https://www.github.com/illustristng/illustris_python"
-"Bug Tracker" = "https://www.github.com/illustristng/illustris_python/temet/issues"
+"Bug Tracker" = "https://www.github.com/illustristng/illustris_python/issues"
 "Documentation" = "https://www.tng-project.org/data/"
 
 [tool.ruff]
