@@ -4,7 +4,10 @@ util.py: Various helper functions. """
 def partTypeNum(partType):
     """ Mapping between common names and numeric particle types. """
     if str(partType).isdigit():
-        return int(partType)
+        partType = int(partType)
+        if 0 <= partType <= 5:
+            return partType
+        raise ValueError("Particle type number must be between 0 and 5.")
         
     if str(partType).lower() in ['gas','cells']:
         return 0

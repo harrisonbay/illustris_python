@@ -119,6 +119,26 @@ def test_preallocated_destination_rejects_insufficient_capacity(tmp_path):
         )
 
 
+def test_unsigned_subset_offsets_do_not_underflow(tmp_path):
+    write_snapshot(
+        tmp_path,
+        [{'Scalar': [0, 1]}, {'Scalar': [2, 3]}],
+    )
+    subset = {
+        'offsetType': np.array([1, 0, 0, 0, 0, 0], dtype=np.uint64),
+        'lenType': np.array([3, 0, 0, 0, 0, 0], dtype=np.uint64),
+        'snapOffsets': np.array(
+            [[0, 2], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]],
+            dtype=np.uint64,
+        ),
+    }
+
+    result = snapshot.loadSubset(
+        str(tmp_path), 0, 'gas', fields=['Scalar'], subset=subset)
+
+    assert result.tolist() == [1, 2, 3]
+
+
 def test_single_file_groupcat_default_loads_all_fields(tmp_path):
     write_groupcat(
         tmp_path,

@@ -5,13 +5,14 @@ from __future__ import print_function
 import numpy as np
 import h5py
 import six
-from os.path import isfile
+from os.path import expanduser, isfile
 
 from .util import partTypeNum
 from .groupcat import gcPath, offsetPath, loadSingle
 
 def snapPath(basePath, snapNum, chunkNum=0):
     """ Return absolute path to a snapshot HDF5 file (modify as needed). """
+    basePath = expanduser(basePath)
     snapPath = basePath + '/snapdir_' + str(snapNum).zfill(3) + '/'
     filePath1 = snapPath + 'snap_' + str(snapNum).zfill(3) + '.' + str(chunkNum) + '.hdf5'
     filePath2 = filePath1.replace('/snap_', '/snapshot_')
@@ -36,6 +37,9 @@ def getNumPart(header):
 
 def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, sq=True, float32=False, result=None):
     """ Load a subset of fields for all particles/cells of a given partType.
+        Named 'stars' aliases return only PartType4 entries with
+        GFM_StellarFormationTime > 0; 'wind' returns entries with values <= 0.
+        Use numeric partType 4 to load the raw combined stars+winds dataset.
         If offset and length specified, load only that subset of the partType.
         If mdi is specified, must be a list of integers of the same length as fields,
         giving for each field the multi-dimensional index (on the second dimension) to load.
@@ -48,7 +52,21 @@ def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, 
         to place the result within result[{field}]. Pre-allocated arrays must have sufficient
         capacity and a safely compatible dtype. A float64 to float32 destination requires
         float32=True."""
+    partTypeName = str(partType).lower()
+    phaseFilter = None
+    if not partTypeName.isdigit():
+        if partTypeName in ('star', 'stars', 'stellar'):
+            phaseFilter = 'stars'
+        elif partTypeName == 'wind':
+            phaseFilter = 'wind'
+
+    preallocatedResult = result is not None
     if result is None: result = {}
+    if phaseFilter is not None and preallocatedResult:
+        raise ValueError(
+            "Pre-allocated result arrays require raw numeric partType 4; "
+            "named stars/wind loads are filtered after reading."
+        )
 
     ptNum = partTypeNum(partType)
     gName = "PartType" + str(ptNum)
@@ -56,6 +74,10 @@ def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, 
     # make sure fields is not a single element
     if isinstance(fields, six.string_types):
         fields = [fields]
+    elif fields is not None:
+        fields = list(fields)
+    if mdi is not None:
+        mdi = list(mdi)
 
     # load header from first chunk
     with h5py.File(snapPath(basePath, snapNum), 'r') as f:
@@ -65,7 +87,9 @@ def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, 
 
         # decide global read size, starting file chunk, and starting file chunk offset
         if subset:
-            offsetsThisType = subset['offsetType'][ptNum] - subset['snapOffsets'][ptNum, :]
+            offsetType = np.asarray(subset['offsetType'], dtype=np.int64)
+            snapOffsets = np.asarray(subset['snapOffsets'], dtype=np.int64)
+            offsetsThisType = offsetType[ptNum] - snapOffsets[ptNum, :]
 
             fileNum = np.max(np.where(offsetsThisType >= 0))
             fileOff = offsetsThisType[fileNum]
@@ -90,6 +114,14 @@ def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, 
         # if fields not specified, load everything
         if not fields:
             fields = list(f[gName].keys())
+
+        filterField = 'GFM_StellarFormationTime'
+        filterFieldAdded = False
+        if phaseFilter is not None and filterField not in fields:
+            fields.append(filterField)
+            filterFieldAdded = True
+            if mdi is not None:
+                mdi.append(None)
 
         fieldWriteOffsets = {}
 
@@ -193,6 +225,16 @@ def loadSubset(basePath, snapNum, partType, fields=None, subset=None, mdi=None, 
     if origNumToRead != readOffset:
         raise Exception("Read ["+str(readOffset)+"] particles, but was expecting ["+str(origNumToRead)+"]")
 
+    if phaseFilter is not None:
+        formationTime = result[filterField]
+        mask = formationTime > 0 if phaseFilter == 'stars' else formationTime <= 0
+        for field in fields:
+            result[field] = result[field][mask]
+        result['count'] = int(np.count_nonzero(mask))
+        if filterFieldAdded:
+            del result[filterField]
+            fields.remove(filterField)
+
     # only a single field? then return the array instead of a single item dict
     if sq and len(fields) == 1:
         return result[fields[0]]
@@ -208,13 +250,17 @@ def getSnapOffsets(basePath, snapNum, id, type):
     if 'fof_subhalo' in gcPath(basePath, snapNum):
         # use separate 'offsets_nnn.hdf5' files
         with h5py.File(offsetPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['FileOffsets/'+type][()]
-            r['snapOffsets'] = np.transpose(f['FileOffsets/SnapByType'][()])  # consistency
+            groupFileOffsets = np.asarray(
+                f['FileOffsets/'+type][()], dtype=np.int64)
+            r['snapOffsets'] = np.asarray(
+                np.transpose(f['FileOffsets/SnapByType'][()]), dtype=np.int64)  # consistency
     else:
         # load groupcat chunk offsets from header of first file
         with h5py.File(gcPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['Header'].attrs['FileOffsets_'+type]
-            r['snapOffsets'] = f['Header'].attrs['FileOffsets_Snap']
+            groupFileOffsets = np.asarray(
+                f['Header'].attrs['FileOffsets_'+type], dtype=np.int64)
+            r['snapOffsets'] = np.asarray(
+                f['Header'].attrs['FileOffsets_Snap'], dtype=np.int64)
 
     # calculate target groups file chunk which contains this id
     groupFileOffsets = int(id) - groupFileOffsets
@@ -228,7 +274,8 @@ def getSnapOffsets(basePath, snapNum, id, type):
     # old or new format: load the offset (by type) of this group/subgroup within the snapshot
     if 'fof_subhalo' in gcPath(basePath, snapNum):
         with h5py.File(offsetPath(basePath, snapNum), 'r') as f:
-            r['offsetType'] = f[type+'/SnapByType'][id, :]
+            r['offsetType'] = np.asarray(
+                f[type+'/SnapByType'][id, :], dtype=np.int64)
 
             # add TNG-Cluster specific offsets if present
             if 'OriginalZooms' in f:
@@ -236,7 +283,8 @@ def getSnapOffsets(basePath, snapNum, id, type):
                     r[key] = f['OriginalZooms'][key][()] 
     else:
         with h5py.File(gcPath(basePath, snapNum, fileNum), 'r') as f:
-            r['offsetType'] = f['Offsets'][type+'_SnapByType'][groupOffset, :]
+            r['offsetType'] = np.asarray(
+                f['Offsets'][type+'_SnapByType'][groupOffset, :], dtype=np.int64)
 
     return r
 

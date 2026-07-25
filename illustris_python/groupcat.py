@@ -13,20 +13,36 @@ import multiprocessing as mp
 from functools import partial
 
 
+def _normalizeField(field, data):
+    """Normalize known on-disk sentinel encodings without changing valid IDs."""
+    values = np.asarray(data)
+    if field == 'GroupFirstSub' and np.issubdtype(values.dtype, np.unsignedinteger):
+        signed = values.view(np.dtype('i' + str(values.dtype.itemsize)))
+        return signed[()] if values.ndim == 0 else signed
+    return data
+
+
+def _fieldDtype(field, dtype):
+    if field == 'GroupFirstSub' and np.issubdtype(dtype, np.unsignedinteger):
+        return np.dtype('i' + str(dtype.itemsize))
+    return dtype
+
+
 def gcPath(basePath, snapNum, chunkNum=0):
     """ Return absolute path to a group catalog HDF5 file (modify as needed). """
+    basePath = expanduser(basePath)
     gcPath = basePath + '/groups_%03d/' % snapNum
     filePath1 = gcPath + 'groups_%03d.%d.hdf5' % (snapNum, chunkNum)
     filePath2 = gcPath + 'fof_subhalo_tab_%03d.%d.hdf5' % (snapNum, chunkNum)
 
-    if isfile(expanduser(filePath1)):
+    if isfile(filePath1):
         return filePath1
     return filePath2
 
 
 def offsetPath(basePath, snapNum):
     """ Return absolute path to a separate offset file (modify as needed). """
-    offsetPath = join(Path(basePath).parent, 'postprocessing/offsets/offsets_%03d.hdf5' % snapNum)
+    offsetPath = join(Path(expanduser(basePath)).parent, 'postprocessing/offsets/offsets_%03d.hdf5' % snapNum)
 
     return offsetPath
 
@@ -43,7 +59,7 @@ def _readfunc(basePath, snapNum, gName, nName, fields, i):
 
     # loop over each requested field and read data local to this chunk
     for field in fields:
-        result[field] = f[gName][field][()]
+        result[field] = _normalizeField(field, f[gName][field][()])
 
     f.close()
     return result
@@ -91,7 +107,7 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
             for field in fields:
                 if field not in f[gName].keys():
                     raise Exception("Group catalog does not have requested field [" + field + "]!")
-                result[field] = f[gName][field][()]
+                result[field] = _normalizeField(field, f[gName][field][()])
             if len(fields) == 1:
                 return result[fields[0]]
             return result
@@ -106,7 +122,8 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
             shape[0] = result['count']
 
             # allocate within return dict
-            result[field] = np.zeros(shape, dtype=f[gName][field].dtype)
+            result[field] = np.zeros(
+                shape, dtype=_fieldDtype(field, f[gName][field].dtype))
 
     # loop over chunks
     if mp.current_process().name != "MainProcess":
@@ -132,7 +149,8 @@ def loadObjects(basePath, snapNum, gName, nName, fields, nThreads=None):
                 shape = f[gName][field].shape
 
                 # read data local to the current file
-                result[field][wOffset:wOffset+shape[0], ...] = f[gName][field][()]
+                data = _normalizeField(field, f[gName][field][()])
+                result[field][wOffset:wOffset+shape[0], ...] = data
 
             wOffset += shape[0]
             f.close()
@@ -214,11 +232,13 @@ def loadSingle(basePath, snapNum, haloID=-1, subhaloID=-1):
     if 'fof_subhalo' in gcPath(basePath, snapNum):
         # use separate 'offsets_nnn.hdf5' files
         with h5py.File(offsetPath(basePath, snapNum), 'r') as f:
-            offsets = f['FileOffsets/'+gName][()]
+            offsets = np.asarray(
+                f['FileOffsets/'+gName][()], dtype=np.int64)
     else:
         # use header of group catalog
         with h5py.File(gcPath(basePath, snapNum), 'r') as f:
-            offsets = f['Header'].attrs['FileOffsets_'+gName]
+            offsets = np.asarray(
+                f['Header'].attrs['FileOffsets_'+gName], dtype=np.int64)
 
     offsets = searchID - offsets
     fileNum = np.max(np.where(offsets >= 0))
@@ -229,6 +249,7 @@ def loadSingle(basePath, snapNum, haloID=-1, subhaloID=-1):
 
     with h5py.File(gcPath(basePath, snapNum, fileNum), 'r') as f:
         for haloProp in f[gName].keys():
-            result[haloProp] = f[gName][haloProp][groupOffset]
+            result[haloProp] = _normalizeField(
+                haloProp, f[gName][haloProp][groupOffset])
 
     return result

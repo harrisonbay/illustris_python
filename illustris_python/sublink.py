@@ -13,6 +13,7 @@ from .util import partTypeNum
 
 def treePath(basePath, treeName, chunkNum=0):
     """ Return absolute path to a SubLink HDF5 file (modify as needed). """
+    basePath = os.path.expanduser(basePath)
     # tree_path = '/trees/' + treeName + '/' + 'tree_extended.' + str(chunkNum) + '.hdf5'
     tree_path = os.path.join('trees', treeName, 'tree_extended.' + str(chunkNum) + '.hdf5')
 
@@ -39,7 +40,8 @@ def treeOffsets(basePath, snapNum, id, treeName):
     if 'fof_subhalo' in gcPath(basePath, snapNum) or treeName == "SubLink_gal":
         # load groupcat chunk offsets from separate 'offsets_nnn.hdf5' files
         with h5py.File(offsetPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['FileOffsets/Subhalo'][()]
+            groupFileOffsets = np.asarray(
+                f['FileOffsets/Subhalo'][()], dtype=np.int64)
 
         offsetFile = offsetPath(basePath, snapNum)
         prefix = 'Subhalo/' + treeName + '/'
@@ -48,7 +50,8 @@ def treeOffsets(basePath, snapNum, id, treeName):
     else:
         # load groupcat chunk offsets from header of first file
         with h5py.File(gcPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['Header'].attrs['FileOffsets_Subhalo']
+            groupFileOffsets = np.asarray(
+                f['Header'].attrs['FileOffsets_Subhalo'], dtype=np.int64)
 
         # calculate target groups file chunk which contains this id
         groupFileOffsets = int(id) - groupFileOffsets
@@ -97,6 +100,9 @@ def subLinkOffsets(basePath, treeName, cache=True):
 def loadTree(basePath, snapNum, id, fields=None, onlyMPB=False, onlyMDB=False, treeName="SubLink", cache=True):
     """ Load portion of Sublink tree, for a given subhalo, in its existing flat format.
         (optionally restricted to a subset fields)."""
+    if onlyMPB and onlyMDB:
+        raise ValueError("onlyMPB and onlyMDB are mutually exclusive")
+
     # the tree is all subhalos between SubhaloID and LastProgenitorID
     RowNum, LastProgID, SubhaloID = treeOffsets(basePath, snapNum, id, treeName)
 
