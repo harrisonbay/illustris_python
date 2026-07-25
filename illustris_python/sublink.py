@@ -184,16 +184,84 @@ def maxPastMass(tree, index, partType='stars'):
     return np.max(masses)
 
 
-def numMergers(tree, minMassRatio=1e-10, massPartType='stars', index=0, alongFullTree=False):
-    """ Calculate the number of mergers, along the main progenitor branch, in this sub-tree 
-    (optionally above some mass ratio threshold). If alongFullTree, count across the full 
-    sub-tree and not only along the MPB. """
+def mergerMassRatio(tree, primaryIndex, secondaryIndex, partType='stars',
+                    definition='secondary_peak'):
+    """Calculate a merger mass ratio from two main progenitor branches.
+
+    ``secondary_peak`` follows Rodriguez-Gomez et al. (2015): both masses
+    are evaluated when the secondary reaches its maximum mass. If the
+    primary skipped that snapshot, its first earlier snapshot is used,
+    matching the reference SubLink ``get_stmax_pair()`` implementation.
+
+    ``independent_peaks`` preserves the historical illustris_python
+    behavior, which independently maximizes both branches.
+    """
+    if str(partType).lower() == 'wind':
+        raise ValueError("Merger-tree mass type 'wind' is undefined: "
+                         "SubhaloMassType[:,4] stores stellar, not wind, mass.")
+
+    if definition not in ('secondary_peak', 'independent_peaks'):
+        raise ValueError("definition must be 'secondary_peak' or 'independent_peaks'")
+
+    if definition == 'independent_peaks':
+        primaryMass = maxPastMass(tree, primaryIndex, partType)
+        secondaryMass = maxPastMass(tree, secondaryIndex, partType)
+        if primaryMass <= 0.0 or secondaryMass <= 0.0:
+            return None
+        return secondaryMass / primaryMass
+
+    if 'SnapNum' not in tree:
+        raise Exception("Error: secondary_peak mass ratios require field: SnapNum")
+
+    ptNum = partTypeNum(partType)
+
+    secondaryBranchSize = (tree['MainLeafProgenitorID'][secondaryIndex]
+                           - tree['SubhaloID'][secondaryIndex] + 1)
+    secondaryMasses = tree['SubhaloMassType'][
+        secondaryIndex: secondaryIndex + secondaryBranchSize, ptNum]
+    secondaryPeakOffset = int(np.argmax(secondaryMasses))
+    secondaryMass = secondaryMasses[secondaryPeakOffset]
+    secondaryPeakSnap = tree['SnapNum'][secondaryIndex + secondaryPeakOffset]
+
+    primaryBranchSize = (tree['MainLeafProgenitorID'][primaryIndex]
+                         - tree['SubhaloID'][primaryIndex] + 1)
+    primarySnaps = tree['SnapNum'][
+        primaryIndex: primaryIndex + primaryBranchSize]
+    primaryMasses = tree['SubhaloMassType'][
+        primaryIndex: primaryIndex + primaryBranchSize, ptNum]
+
+    # SubLink's back_in_time() selects the latest branch node at or before
+    # the requested snapshot, allowing a one-snapshot skip.
+    primaryCandidates = np.flatnonzero(primarySnaps <= secondaryPeakSnap)
+    if primaryCandidates.size == 0:
+        return None
+    primaryMass = primaryMasses[primaryCandidates[0]]
+
+    if primaryMass <= 0.0 or secondaryMass <= 0.0:
+        return None
+    return secondaryMass / primaryMass
+
+
+def numMergers(tree, minMassRatio=1e-10, massPartType='stars', index=0,
+               alongFullTree=False, massRatioDefinition='secondary_peak'):
+    """ Calculate the number of mergers, along the main progenitor branch, in this sub-tree
+    (optionally above some mass ratio threshold). If alongFullTree, count across the full
+    sub-tree and not only along the MPB.
+
+    By default, mass ratios follow Rodriguez-Gomez et al. (2015), evaluating
+    both progenitors when the secondary reaches its peak mass. Set
+    ``massRatioDefinition='independent_peaks'`` to reproduce historical
+    illustris_python results.
+    """
     # verify the input sub-tree has the required fields
     reqFields = ['SubhaloID', 'NextProgenitorID', 'MainLeafProgenitorID',
                  'FirstProgenitorID', 'SubhaloMassType']
 
     if not set(reqFields).issubset(tree.keys()):
         raise Exception('Error: Input tree needs to have loaded fields: '+', '.join(reqFields))
+
+    if minMassRatio <= 0.0 or minMassRatio > 1.0:
+        raise ValueError('minMassRatio must be greater than zero and at most one')
 
     num = 0
     invMassRatio = 1.0 / minMassRatio
@@ -204,28 +272,32 @@ def numMergers(tree, minMassRatio=1e-10, massPartType='stars', index=0, alongFul
 
     while fpID != -1:
         fpIndex = index + (fpID - rootID)
-        fpMass  = maxPastMass(tree, fpIndex, massPartType)
 
         # explore breadth
         npID = tree['NextProgenitorID'][fpIndex]
 
         while npID != -1:
             npIndex = index + (npID - rootID)
-            npMass  = maxPastMass(tree, npIndex, massPartType)
 
             # count if both masses are non-zero, and ratio exceeds threshold
-            if fpMass > 0.0 and npMass > 0.0:
-                ratio = npMass / fpMass
-
-                if ratio >= minMassRatio and ratio <= invMassRatio:
-                    num += 1
+            ratio = mergerMassRatio(
+                tree, fpIndex, npIndex, massPartType, massRatioDefinition)
+            if ratio is not None and ratio >= minMassRatio and ratio <= invMassRatio:
+                num += 1
 
             npID = tree['NextProgenitorID'][npIndex]
 
             # count along full tree instead of just along the MPB? (non-standard)
             if alongFullTree:
                 if tree['FirstProgenitorID'][npIndex] != -1:
-                    numSubtree = numMergers(tree, minMassRatio=minMassRatio, massPartType=massPartType, index=npIndex)
+                    numSubtree = numMergers(
+                        tree,
+                        minMassRatio=minMassRatio,
+                        massPartType=massPartType,
+                        index=npIndex,
+                        alongFullTree=True,
+                        massRatioDefinition=massRatioDefinition,
+                    )
                     num += numSubtree
 
         fpID = tree['FirstProgenitorID'][fpIndex]

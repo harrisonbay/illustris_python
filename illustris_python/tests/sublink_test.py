@@ -76,7 +76,13 @@ def test_numMergers():
               'FirstProgenitorID', 'SubhaloMassType']
     for i, nm in zip(range(start, start+5), num_mergers):
         tree = ill.sublink.loadTree(BASE_PATH_ILLUSTRIS_1, snap, group_first_sub[i], fields=fields)
-        _num_merg = ill.sublink.numMergers(tree, minMassRatio=ratio)
+        # Preserve the historical fixture values while the public default uses
+        # the Rodriguez-Gomez et al. (2015) secondary-peak definition.
+        _num_merg = ill.sublink.numMergers(
+            tree,
+            minMassRatio=ratio,
+            massRatioDefinition='independent_peaks',
+        )
         print("group_first_sub[{}] = {}, num_mergers = {} (should be {})".format(
             i, group_first_sub[i], _num_merg, nm))
         assert_equal(_num_merg, nm)
