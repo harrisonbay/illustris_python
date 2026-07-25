@@ -5,11 +5,12 @@ from __future__ import print_function
 import numpy as np
 import h5py
 import six
-from os.path import isfile
+from os.path import expanduser, isfile
 
 
 def cartPath(basePath, cartNum, chunkNum=0):
     """ Return absolute path to a cartesian HDF5 file (modify as needed). """
+    basePath = expanduser(basePath)
     filePath_list = [ f'{basePath}/cartesian_{cartNum:03d}/cartesian_{cartNum:03d}.{chunkNum}.hdf5',
                     ]
 
@@ -22,6 +23,33 @@ def cartPath(basePath, cartNum, chunkNum=0):
 def getNumPixel(header):
     """ Calculate number of pixels (per dimension) given a cartesian header. """
     return header['NumPixels']
+
+
+def _normalizeBBox(bbox, nPix):
+    """Validate an inclusive Cartesian bounding box using Python integers."""
+    loadAll = bbox is None
+    if loadAll:
+        bbox = [[0, 0, 0], [int(nPix)-1, int(nPix)-1, int(nPix)-1]]
+
+    values = np.asarray(bbox)
+    if values.shape != (2, 3):
+        raise ValueError("bbox must have shape (2, 3)")
+    if not np.issubdtype(values.dtype, np.integer):
+        raise TypeError("bbox entries must be integers")
+
+    starts = [int(value) for value in values[0]]
+    ends = [int(value) for value in values[1]]
+    if any(value < 0 for value in starts):
+        raise ValueError("bbox starts must be non-negative")
+    if any(end < start for start, end in zip(starts, ends)):
+        raise ValueError("bbox end indices must be greater than or equal to starts")
+    if any(value >= int(nPix) for value in ends):
+        raise ValueError("bbox end indices must be smaller than NumPixels")
+
+    widths = [end - start + 1 for start, end in zip(starts, ends)]
+    numToRead = widths[0] * widths[1] * widths[2]
+    return np.asarray([starts, ends], dtype=np.int64), numToRead, loadAll
+
 
 def loadSubset(basePath, cartNum, fields=None, bbox=None, sq=True):
     """ Load a subset of fields in the cartesian grids.
@@ -40,25 +68,9 @@ def loadSubset(basePath, cartNum, fields=None, bbox=None, sq=True):
         header = dict(f['Header'].attrs.items())
         nPix = getNumPixel(header)
 
-    # decide global read size, starting file chunk, and starting file chunk offset
-    if bbox:
-        load_all = False
-        start_i, start_j, start_k = bbox[0]
-        end_i, end_j, end_k = bbox[1]
-        assert(start_i>=0)
-        assert(start_j>=0)
-        assert(start_k>=0)
-        assert(end_i<nPix)
-        assert(end_j<nPix)
-        assert(end_k<nPix)
-    else:
-        load_all = True
-        bbox = [[0, 0, 0], [nPix-1, nPix-1, nPix-1]]
-
-    bbox = np.array(bbox)
-
-
-    numToRead = (bbox[1,0]-bbox[0,0]+1) * (bbox[1,1]-bbox[0,1]+1) * (bbox[1,2]-bbox[0,2]+1)
+    # Validate before allocating. Python integer arithmetic avoids overflow for
+    # bounding boxes supplied with narrow NumPy integer dtypes.
+    bbox, numToRead, load_all = _normalizeBBox(bbox, nPix)
 
     if numToRead==0:
         return result
@@ -94,11 +106,11 @@ def loadSubset(basePath, cartNum, fields=None, bbox=None, sq=True):
         with h5py.File(cartPath(basePath, cartNum, fileNum), 'r') as f:
 
             # set local read length for this file chunk, truncate to be within the local size
-            numPixelsLocal = f[fields[0]][()].shape[0]
+            numPixelsLocal = f[fields[0]].shape[0]
 
             if load_all:
-                pixToReadLocal = np.full(numPixelsLocal, True, dtype=bool)
-                numToReadLocal = numPixelsLocal
+                numToReadLocal = min(numPixelsLocal, numToRead)
+                pixToReadLocal = np.arange(numPixelsLocal) < numToReadLocal
             else:
                 local_pixels_index = np.arange(fileOffset, fileOffset+numPixelsLocal)
                 local_pixels_i = local_pixels_index//(nPix**2)
@@ -129,4 +141,3 @@ def loadSubset(basePath, cartNum, fields=None, bbox=None, sq=True):
         return result[fields[0]]
 
     return result
-

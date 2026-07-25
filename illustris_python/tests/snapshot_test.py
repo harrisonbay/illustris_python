@@ -72,7 +72,8 @@ def test_loadHalo():
               [60272.0348192, 61453.9991835]]
     stars_count = 981545
 
-    stars = ill.snapshot.loadHalo(BASE_PATH_ILLUSTRIS_1, snap, halo_num, 'stars')
+    # Historical fixture count is for raw PartType4 (stars and wind).
+    stars = ill.snapshot.loadHalo(BASE_PATH_ILLUSTRIS_1, snap, halo_num, 4)
     assert_equal(stars["count"], stars_count)
     for i in range(3):
         _min = np.min(stars['Coordinates'][:, i])

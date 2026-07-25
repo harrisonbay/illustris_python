@@ -6,11 +6,12 @@ import h5py
 import six
 
 from .groupcat import gcPath, offsetPath
-from os.path import isfile
+from os.path import expanduser, isfile
 
 
 def treePath(basePath, chunkNum=0):
     """ Return absolute path to a LHaloTree HDF5 file (modify as needed). """
+    basePath = expanduser(basePath)
 
     filePath_list = [ basePath + '/trees/treedata/' + 'trees_sf1_135.' + str(chunkNum) + '.hdf5',
                       basePath + '/../postprocessing/trees/LHaloTree/trees_sf1_099.' + str(chunkNum) + '.hdf5', #new path scheme for TNG
@@ -30,7 +31,8 @@ def treeOffsets(basePath, snapNum, id):
     if 'fof_subhalo' in gcPath(basePath, snapNum):
         # load groupcat chunk offsets from separate 'offsets_nnn.hdf5' files
         with h5py.File(offsetPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['FileOffsets/Subhalo'][()]
+            groupFileOffsets = np.asarray(
+                f['FileOffsets/Subhalo'][()], dtype=np.int64)
 
         offsetFile = offsetPath(basePath, snapNum)
         prefix = 'Subhalo/LHaloTree/'
@@ -39,7 +41,8 @@ def treeOffsets(basePath, snapNum, id):
     else:
         # load groupcat chunk offsets from header of first file
         with h5py.File(gcPath(basePath, snapNum), 'r') as f:
-            groupFileOffsets = f['Header'].attrs['FileOffsets_Subhalo']
+            groupFileOffsets = np.asarray(
+                f['Header'].attrs['FileOffsets_Subhalo'], dtype=np.int64)
 
         # calculate target groups file chunk which contains this id
         groupFileOffsets = int(id) - groupFileOffsets
@@ -90,8 +93,14 @@ def recProgenitorFlat(conn, start_index, data_in, data_out, count, onlyMPB):
     return count
 
 
-def loadTree(basePath, snapNum, id, fields=None, onlyMPB=False):
-    """ Load portion of LHaloTree, for a given subhalo, re-arranging into a flat format. """
+def loadTree(basePath, snapNum, id, fields=None, onlyMPB=False, remapIndices=False):
+    """ Load portion of LHaloTree, for a given subhalo, re-arranging into a flat format.
+
+    By default, connectivity fields retain their documented indices into the
+    original TreeX group. If remapIndices is True, connectivity fields are
+    converted into indices of the returned flattened array; links outside the
+    returned subtree become -1.
+    """
     TreeFile, TreeIndex, TreeNum = treeOffsets(basePath, snapNum, id)
 
     if TreeNum == -1:
@@ -127,6 +136,15 @@ def loadTree(basePath, snapNum, id, fields=None, onlyMPB=False):
     # determine sub-tree size with dummy walk
     dummy = np.zeros(conn['FirstProgenitor'].shape, dtype='int32')
     nRows = singleNodeFlat(conn, TreeIndex, dummy, dummy, 0, onlyMPB)
+    treeXIndices = np.zeros(nRows, dtype=np.int64)
+    singleNodeFlat(
+        conn,
+        TreeIndex,
+        np.arange(conn['FirstProgenitor'].shape[0], dtype=np.int64),
+        treeXIndices,
+        0,
+        onlyMPB,
+    )
 
     result = {}
     result['count'] = nRows
@@ -156,6 +174,24 @@ def loadTree(basePath, snapNum, id, fields=None, onlyMPB=False):
 
         # save field
         result[field] = data
+
+    if remapIndices:
+        pointerFields = {
+            'Descendant',
+            'FirstProgenitor',
+            'NextProgenitor',
+            'FirstHaloInFOFGroup',
+            'NextHaloInFOFGroup',
+        }
+        treeXToFlat = np.full(conn['FirstProgenitor'].shape[0], -1, dtype=np.int64)
+        treeXToFlat[treeXIndices] = np.arange(nRows, dtype=np.int64)
+
+        for field in pointerFields.intersection(result):
+            original = result[field]
+            remapped = np.full(original.shape, -1, dtype=np.int64)
+            valid = (original >= 0) & (original < treeXToFlat.shape[0])
+            remapped[valid] = treeXToFlat[original[valid]]
+            result[field] = remapped
 
     fTree.close()
 
